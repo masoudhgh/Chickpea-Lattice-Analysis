@@ -1,145 +1,116 @@
-# ============================================================
-# Lattice 6x6 Analysis Script (With CV% Added)
-# ============================================================
-
+# 0. فراخوانی پکیج‌های لازم
 if (!require("agricolae")) install.packages("agricolae")
+if (!require("openxlsx")) install.packages("openxlsx")
 library(agricolae)
+library(openxlsx)
 
-# 1. تنظیم مسیر و خواندن داده‌ها
-work_dir <- "F:/Lattice/Chikpea"
-setwd(work_dir)
+# 1. خواندن داده‌ها (به لطف Rproj، مسیر به صورت خودکار تنظیم است)
 lattice_data <- read.csv("Data.csv", stringsAsFactors = FALSE)
 
-lattice_data$Rep <- as.factor(lattice_data$Rep)
+# تبدیل به فاکتور و اصلاح کدگذاری بلوک
+lattice_data$Rep   <- as.factor(lattice_data$Rep)
 lattice_data$Block <- as.factor(lattice_data$Block)
 lattice_data$ENTRY <- as.factor(lattice_data$ENTRY)
+lattice_data$Block_unique <- interaction(lattice_data$Rep, lattice_data$Block, drop = TRUE, sep = "_")
 
+# لیست صفات
 traits <- c("VGA", "DHE", "DMA", "PLH", "DTP", "TKW", 
-            "Resistant", "YLD", "SiP", "NMB", "NSB", "HFP", "PIP")
+            "Resistant", "YLD", "SiP", "NMB", "NSB", "HFP", "PIP", 
+            "LTP", "LDG")
 
-# ============================================================
-# تابع ساخت جدول دقیق تجزیه واریانس لاتیس (با CV%)
-# ============================================================
-generate_lattice_anova <- function(y, rep, block, trt, trait_name) {
-  
-  # ساخت دیتافریم داخلی
-  df_model <- data.frame(
-    Y = as.numeric(y),
-    Rep = as.factor(rep),
-    Block = as.factor(block),
-    Trt = as.factor(trt)
-  )
-  
-  # میانگین کل صفت
-  grand_mean <- mean(df_model$Y, na.rm = TRUE)
-  
-  # ساخت بلوک آشیانه‌شده درون تکرار
-  df_model$RepBlock <- interaction(df_model$Rep, df_model$Block, drop = TRUE)
-  
-  # مدل 1: RCBD
-  m_unadj <- lm(Y ~ Rep + Trt, data = df_model)
-  a_unadj <- anova(m_unadj)
-  
-  # مدل 2: Lattice (با بلوک آشیانه‌شده)
-  m_adj <- lm(Y ~ Rep + RepBlock + Trt, data = df_model)
-  a_adj <- anova(m_adj)
-  
-  v <- length(unique(df_model$Trt))
-  r <- length(unique(df_model$Rep))
-  
-  # استخراج درجات آزادی (df)
-  df_rep <- a_adj["Rep", "Df"]
-  df_unadj_trt <- a_unadj["Trt", "Df"]
-  df_adj_trt <- a_adj["Trt", "Df"]
-  df_block <- a_adj["RepBlock", "Df"]  
-  df_rcbd_err <- a_unadj["Residuals", "Df"] 
-  df_intra_err <- a_adj["Residuals", "Df"]  
-  
-  # استخراج میانگین مربعات (MS)
-  ms_rep <- a_adj["Rep", "Mean Sq"]
-  ms_unadj_trt <- a_unadj["Trt", "Mean Sq"]
-  ms_adj_trt <- a_adj["Trt", "Mean Sq"]
-  ms_block <- a_adj["RepBlock", "Mean Sq"]
-  ms_rcbd_err <- a_unadj["Residuals", "Mean Sq"]
-  ms_intra_err <- a_adj["Residuals", "Mean Sq"]
-  
-  # محاسبه CV% (بر اساس خطای داخل بلوکی و میانگین کل)
-  cv_val <- (sqrt(ms_intra_err) / grand_mean) * 100
-  cv_str <- sprintf("%.2f", cv_val) # فرمت کردن به 2 رقم اعشار
-  
-  # محاسبه خطای موثر
-  loss <- ((v-1) * (ms_rcbd_err - ms_intra_err)) / ms_rcbd_err
-  ms_eff_err <- ms_intra_err * (v-1) / (v-1 - loss)
-  if(is.na(ms_eff_err) || ms_eff_err == ms_rcbd_err) ms_eff_err <- ms_intra_err
-  
-  # استخراج P-value
-  p_unadj_trt <- a_unadj["Trt", "Pr(>F)"]
-  p_adj_trt <- a_adj["Trt", "Pr(>F)"]
-  p_block <- a_adj["RepBlock", "Pr(>F)"]
-  
-  get_stars <- function(p) {
-    if(is.na(p)) return("")
-    if(p < 0.001) return("***")
-    if(p < 0.01) return("**")
-    if(p < 0.05) return("*")
-    if(p < 0.1) return(".")
-    return("ns")
-  }
-  
-  # ساخت جدول نهایی (اضافه شدن ستون CV)
-  res_table <- data.frame(
-    Source = c("Replication", 
-               "Treatment (unadjusted)", 
-               "Treatment (adjusted)", 
-               "Block within Replication", 
-               "Error (Effective)", 
-               "RCBD Error", 
-               "Intra-block Error"),
-    df = c(df_rep, df_unadj_trt, df_adj_trt, df_block, df_intra_err, df_rcbd_err, df_intra_err),
-    Mean_Sq = round(c(ms_rep, ms_unadj_trt, ms_adj_trt, ms_block, ms_eff_err, ms_rcbd_err, ms_intra_err), 3),
-    CV_percent = c("", "", "", "", "", "", cv_str), # قرار دادن CV در ردیف خطای داخل بلوکی
-    Sig = c("", 
-            get_stars(p_unadj_trt), 
-            get_stars(p_adj_trt), 
-            get_stars(p_block), 
-            "", "", ""),
-    stringsAsFactors = FALSE
-  )
-  
-  colnames(res_table)[3] <- paste0(trait_name, " (MS)")
-  colnames(res_table)[4] <- "CV (%)"
-  
-  return(res_table)
-}
+all_summary <- list()
+all_lsd <- list()
 
-# ============================================================
-# اجرای حلقه برای تمام صفات
-# ============================================================
+cat("\nدر حال پردازش داده‌ها و آماده‌سازی فایل اکسل...\n")
+
 for (trait in traits) {
-  cat("\n\n==================================================\n")
-  cat("ANOVA Table for Trait:", trait, "\n")
-  cat("==================================================\n")
-  
-  # حذف NA ها
-  y_vec <- suppressWarnings(as.numeric(lattice_data[[trait]]))
-  keep <- !is.na(y_vec)
+  y_vec  <- suppressWarnings(as.numeric(lattice_data[[trait]]))
+  keep   <- !is.na(y_vec)
   df_sub <- lattice_data[keep, ]
-  y_sub <- y_vec[keep]
+  y_sub  <- y_vec[keep]
   
-  # تولید جدول
-  anova_table <- generate_lattice_anova(
-    y = y_sub, 
-    rep = df_sub$Rep, 
-    block = df_sub$Block, 
-    trt = df_sub$ENTRY, 
-    trait_name = trait
+  if(length(y_sub) == 0) next
+  
+  m_adj  <- lm(y_sub ~ df_sub$Rep + df_sub$Block_unique + df_sub$ENTRY)
+  a_adj  <- anova(m_adj)
+  
+  v <- length(unique(df_sub$ENTRY))
+  df_rep   <- a_adj["df_sub$Rep", "Df"]
+  df_block <- a_adj["df_sub$Block_unique", "Df"]
+  df_trt   <- a_adj["df_sub$ENTRY", "Df"]
+  df_err   <- a_adj["Residuals", "Df"]
+  
+  ms_rep   <- a_adj["df_sub$Rep", "Mean Sq"]
+  ms_block <- a_adj["df_sub$Block_unique", "Mean Sq"]
+  ms_trt   <- a_adj["df_sub$ENTRY", "Mean Sq"]
+  ms_err   <- a_adj["Residuals", "Mean Sq"]
+  
+  m_rcbd  <- lm(y_sub ~ df_sub$Rep + df_sub$ENTRY)
+  ms_rcbd <- anova(m_rcbd)["Residuals", "Mean Sq"]
+  loss <- ((v - 1) * (ms_rcbd - ms_err)) / ms_rcbd
+  ms_eff <- if(is.na(loss) || loss <= 0) ms_err else ms_err * (v - 1) / (v - 1 + loss)
+  RE <- ms_rcbd / ms_eff
+  
+  grand_mean <- mean(y_sub, na.rm = TRUE)
+  cv_percent <- sqrt(ms_err) / grand_mean * 100
+  
+  res <- residuals(m_adj)
+  sw_test <- shapiro.test(res)
+  norm_status <- ifelse(sw_test$p.value > 0.05, "Normal", "Not Normal")
+  
+  summary_row <- data.frame(
+    Trait = trait, Rep_df = df_rep, Block_df = df_block, Trt_df = df_trt, Error_df = df_err,
+    Rep_MS = round(ms_rep, 2), Block_MS = round(ms_block, 2), Trt_MS = round(ms_trt, 2), Error_MS = round(ms_err, 2),
+    Effective_Error_MS = round(ms_eff, 2), Efficiency_RE = round(RE, 2), Grand_Mean = round(grand_mean, 2), 
+    CV_Percent = round(cv_percent, 2), Shapiro_p_value = round(sw_test$p.value, 4), Normality = norm_status
   )
+  all_summary[[trait]] <- summary_row
   
-  # چاپ در کنسول
-  print(anova_table, row.names = FALSE)
+  lsd_res <- LSD.test(m_adj, "df_sub$ENTRY", alpha = 0.05, p.adj = "none", console = FALSE)
+  means_table <- lsd_res$groups
+  colnames(means_table)[1] <- "Mean"
+  means_table$Genotype <- rownames(means_table)
+  means_table <- means_table[order(-means_table$Mean), ]
   
-  # ذخیره به صورت فایل CSV
-  write.csv(anova_table, file.path(work_dir, paste0(trait, "_Full_ANOVA.csv")), row.names = FALSE)
+  lsd_df <- data.frame(
+    Trait = trait, Genotype = means_table$Genotype, Mean = round(means_table$Mean, 2), LSD_Group = means_table$groups
+  )
+  all_lsd[[trait]] <- lsd_df
+  cat(sprintf("✅ صفت %-10s پردازش شد.\n", trait))
 }
 
-cat("\n✔ تمام جدول‌های ANOVA کامل به همراه CV% در پوشه", work_dir, "ذخیره شدند.\n")
+final_summary_df <- do.call(rbind, all_summary)
+final_lsd_df <- do.call(rbind, all_lsd)
+rownames(final_summary_df) <- NULL
+rownames(final_lsd_df) <- NULL
+
+# اصلاح نهایی: حذف work_dir از مسیر فایل اکسل
+excel_file <- "All_Traits_Results.xlsx"
+wb <- createWorkbook()
+
+addWorksheet(wb, "Summary_ANOVA_CV_Normality")
+writeData(wb, sheet = "Summary_ANOVA_CV_Normality", final_summary_df)
+headerStyle <- createStyle(textDecoration = "bold", fgFill = "#DDEBF7", halign = "center", border = "bottom")
+addStyle(wb, sheet = "Summary_ANOVA_CV_Normality", style = headerStyle, rows = 1, cols = 1:ncol(final_summary_df), gridExpand = TRUE)
+
+start_row_legend <- nrow(final_summary_df) + 4
+legend_df <- data.frame(
+  Abbreviation = c("Trait", "Rep_df", "Block_df", "Trt_df", "Error_df", "Rep_MS", "Block_MS", "Trt_MS", "Error_MS", "Effective_Error_MS", "Efficiency_RE", "Grand_Mean", "CV_Percent", "Shapiro_p_value", "Normality"),
+  Description = c("نام صفت مورد بررسی", "درجه آزادی تکرار", "درجه آزادی بلوک داخل تکرار", "درجه آزادی تیمار", "درجه آزادی خطای داخل بلوک", "میانگین مربعات تکرار", "میانگین مربعات بلوک", "میانگین مربعات تیمار", "میانگین مربعات خطا", "میانگین مربعات خطای مؤثر", "کارآمدی نسبی (Efficiency)", "میانگین کل", "ضریب تغییرات (CV%)", "مقدار p نرمالیتی", "وضعیت نرمال بودن")
+)
+writeData(wb, sheet = "Summary_ANOVA_CV_Normality", x = legend_df, startRow = start_row_legend, startCol = 1)
+legendHeaderStyle <- createStyle(textDecoration = "bold", fgFill = "#FFF2CC", border = "bottom")
+addStyle(wb, sheet = "Summary_ANOVA_CV_Normality", style = legendHeaderStyle, rows = start_row_legend, cols = 1:2, gridExpand = TRUE)
+
+addWorksheet(wb, "LSD_Means_All_Traits")
+writeData(wb, sheet = "LSD_Means_All_Traits", final_lsd_df)
+addStyle(wb, sheet = "LSD_Means_All_Traits", style = headerStyle, rows = 1, cols = 1:ncol(final_lsd_df), gridExpand = TRUE)
+
+setColWidths(wb, sheet = "Summary_ANOVA_CV_Normality", cols = 1:ncol(final_summary_df), widths = "auto")
+setColWidths(wb, sheet = "Summary_ANOVA_CV_Normality", cols = 1:2, widths = c(20, 60))
+setColWidths(wb, sheet = "LSD_Means_All_Traits", cols = 1:ncol(final_lsd_df), widths = "auto")
+
+saveWorkbook(wb, excel_file, overwrite = TRUE)
+
+cat("\n🎉 تمام آنالیزها با موفقیت انجام و در فایل اکسل ذخیره شد:\n")
+cat("📁", excel_file, "\n")
